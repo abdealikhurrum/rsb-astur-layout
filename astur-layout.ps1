@@ -1,12 +1,46 @@
 # Prints the tiling layout of Astur's focused workspace, one line each time it
-# changes. Used by the my/layout RSB widget (layout.luau, same folder).
+# changes. Used by the layout RSB widget (layout.luau, same folder).
 # Listens to Astur's GlazeWM-compatible WebSocket: re-queries on every event,
 # and every 2 s as a fallback. Reconnects if Astur restarts.
-param([int]$Port = 6123)
+#
+# -Set <layout|next|previous>: changes the focused workspace's layout once and
+# exits (0 = Astur accepted the command).
+param([int]$Port = 6123, [string]$Set)
 
 $ErrorActionPreference = 'Stop'
 $ct = [Threading.CancellationToken]::None
 $last = $null
+
+if ($Set) {
+    if ($Set -notmatch '^[a-z_]{1,32}$') { [Console]::Error.WriteLine("bad layout name: $Set"); exit 2 }
+    $ws = New-Object System.Net.WebSockets.ClientWebSocket
+    try {
+        if (-not $ws.ConnectAsync([Uri]"ws://127.0.0.1:$Port", $ct).Wait(3000)) { throw 'connect timeout' }
+        $cmd = "command layout $Set"
+        $bytes = [Text.Encoding]::UTF8.GetBytes($cmd)
+        $ws.SendAsync([ArraySegment[byte]]::new($bytes), 'Text', $true, $ct).Wait(2000) | Out-Null
+        $buf = New-Object byte[] 65536
+        $deadline = (Get-Date).AddSeconds(3)
+        while ((Get-Date) -lt $deadline) {
+            $sb = New-Object Text.StringBuilder
+            do {
+                $r = $ws.ReceiveAsync([ArraySegment[byte]]::new($buf), $ct)
+                if (-not $r.Wait(3000)) { throw 'no reply' }
+                [void]$sb.Append([Text.Encoding]::UTF8.GetString($buf, 0, $r.Result.Count))
+            } until ($r.Result.EndOfMessage)
+            $msg = $sb.ToString() | ConvertFrom-Json
+            if ($msg.clientMessage -eq $cmd) {
+                if ($msg.success) { exit 0 }
+                [Console]::Error.WriteLine($msg.error); exit 1
+            }
+        }
+        throw 'no reply'
+    } catch {
+        [Console]::Error.WriteLine("$_"); exit 1
+    } finally {
+        $ws.Dispose()
+    }
+}
 
 function Write-Layout([string]$value) {
     if ($value -ne $script:last) {
